@@ -130,6 +130,9 @@ html{background:#fff}
 .opt input{width:19px;height:19px;accent-color:var(--green-d);flex:none}
 .tot{display:flex;justify-content:space-between;font-family:Archivo,sans-serif;font-weight:800;font-size:18px;margin-top:16px}
 .sub2{display:flex;justify-content:space-between;color:var(--mut);font-size:13.5px;margin-top:10px}
+.troco-msg{font-size:13px;margin-top:8px;line-height:1.45;color:var(--mut)}
+.troco-msg.ok{color:var(--green-d);font-weight:700}
+.troco-msg.warn{color:#b54708;font-weight:600}
 /* zoom */
 .zoom{position:fixed;inset:0;background:#000;z-index:40;display:none;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 .zoom.show{display:block}
@@ -443,6 +446,17 @@ function showCart(){
  '<label class="opt"><input type="radio" name="pay" value="Pix" checked><span>Pix — a loja envia a chave no WhatsApp</span></label>'+
  '<label class="opt"><input type="radio" name="pay" value="Dinheiro"><span>Dinheiro</span></label>'+
  '<label class="opt"><input type="radio" name="pay" value="Cartão de crédito"><span>Cartão de crédito — pago na loja ou na entrega</span></label></div>'+
+ /* cash change: only shown when paying in cash, so the store
+    already knows how much change to bring */
+ '<div id="trocoBox" style="display:none">'+
+ '<p class="lbl">Troco para quanto? <span style="font-weight:500;color:var(--mut)">(opcional)</span></p>'+
+ '<div class="chips" id="trocoChips" style="margin-top:8px">'+
+ '<button type="button" class="chip on" data-troco="">Sem troco / valor exato</button>'+
+ '<button type="button" class="chip" data-troco="50">R$ 50</button>'+
+ '<button type="button" class="chip" data-troco="100">R$ 100</button>'+
+ '<button type="button" class="chip" data-troco="200">R$ 200</button></div>'+
+ '<input class="field" id="trocoVal" type="text" inputmode="decimal" autocomplete="off" placeholder="Ou digite outro valor — ex.: 300">'+
+ '<p class="troco-msg" id="trocoMsg"></p></div>'+
  '<div class="sub2"><span>Subtotal</span><span id="cSub"></span></div>'+
  '<div class="sub2" id="cFreteRow"><span>Entrega</span><span>'+money(FRETE)+'</span></div>'+
  '<div class="tot"><span>Total</span><span id="cTotal"></span></div>'+
@@ -450,19 +464,54 @@ function showCart(){
  '<button class="cta ghost" id="sendText">Enviar só o texto</button>';
  $("cOverlay").classList.add("show");syncScrollLock();bindClose();
  function refresh(){var ent=document.querySelector('input[name=ent]:checked').value==="entrega";var t=totals(ent);
-  $("cSub").textContent=money(t.sub);$("cTotal").textContent=money(t.total);$("cFreteRow").style.display=ent?"flex":"none"}
+  $("cSub").textContent=money(t.sub);$("cTotal").textContent=money(t.total);$("cFreteRow").style.display=ent?"flex":"none";updTroco()}
+ function updTroco(){
+  var pay=document.querySelector('input[name=pay]:checked').value;
+  $("trocoBox").style.display=pay==="Dinheiro"?"block":"none";
+  if(pay!=="Dinheiro")return;
+  var ent=document.querySelector('input[name=ent]:checked').value==="entrega";
+  var total=totals(ent).total,val=parseMoney($("trocoVal").value),msg=$("trocoMsg");
+  document.querySelectorAll("#trocoChips .chip").forEach(function(c){
+   var cv=c.getAttribute("data-troco");
+   c.classList.toggle("on",cv===""?!val:val===+cv)});
+  if(!val){msg.className="troco-msg";msg.textContent="Se não precisar de troco, é só deixar assim."}
+  else if(val<total){msg.className="troco-msg warn";
+   msg.textContent="Esse valor é menor que o total ("+money(total)+"). Digite um valor maior ou escolha “Sem troco”."}
+  else{msg.className="troco-msg ok";
+   msg.textContent=val>total?"Troco: "+money(val-total):"Valor exato — sem troco."}
+ }
  refresh();
  document.querySelectorAll('input[name=ent]').forEach(function(r){r.onchange=refresh});
+ document.querySelectorAll('input[name=pay]').forEach(function(r){r.onchange=updTroco});
+ document.querySelectorAll("#trocoChips .chip").forEach(function(c){c.onclick=function(){
+  $("trocoVal").value=c.getAttribute("data-troco");updTroco()}});
+ $("trocoVal").addEventListener("input",updTroco);
  document.querySelectorAll("[data-inc]").forEach(function(b){b.onclick=function(){cart[+b.getAttribute("data-inc")].qty++;updBag();showCart()}});
  document.querySelectorAll("[data-dec]").forEach(function(b){b.onclick=function(){var i=+b.getAttribute("data-dec");cart[i].qty--;if(cart[i].qty<1)cart.splice(i,1);updBag();showCart()}});
  document.querySelectorAll("[data-rm]").forEach(function(b){b.onclick=function(){cart.splice(+b.getAttribute("data-rm"),1);updBag();showCart()}});
  $("sendText").onclick=function(){window.open("https://wa.me/"+WA+"?text="+encodeURIComponent(orderText()),"_blank")};
  $("sendPhoto").onclick=sendWithPhoto;
 }
+/* accepts "100", "100,50", "1.200,00" or "R$ 100" */
+function parseMoney(s){s=String(s||"").replace(/[^0-9.,]/g,"");
+ if(!s)return 0;
+ if(s.indexOf(",")>-1)s=s.replace(/\./g,"").replace(",",".");
+ var v=parseFloat(s);return isNaN(v)?0:v}
 function orderData(){var name=($("cName").value||"").trim();
  var ent=document.querySelector('input[name=ent]:checked').value;
  var pay=document.querySelector('input[name=pay]:checked').value;
- return{name:name,ent:ent,pay:pay,t:totals(ent==="entrega")}}
+ var t=totals(ent==="entrega"),trocoPara=null,troco=0;
+ if(pay==="Dinheiro"){var tv=$("trocoVal"),val=tv?parseMoney(tv.value):0;
+  /* only a value covering the total goes into the order; a lower
+     one was already flagged inline and is left out */
+  if(val&&val>=t.total){trocoPara=val;troco=val-t.total}}
+ return{name:name,ent:ent,pay:pay,t:t,trocoPara:trocoPara,troco:troco}}
+function payLine(d){
+ if(d.pay==="Pix")return "Pagamento: Pix (aguardando a chave da loja)";
+ if(d.pay==="Dinheiro")return d.trocoPara?
+  "Pagamento: Dinheiro — troco para "+money(d.trocoPara)+" (troco: "+money(d.troco)+")":
+  "Pagamento: Dinheiro (sem troco)";
+ return "Pagamento: "+d.pay}
 function orderText(){var d=orderData();
  var lines=["Olá, Mendes Cell! Quero fazer um pedido pelo catálogo:",""];
  cart.forEach(function(i){var p=byId(i.id);lines.push("• "+i.qty+"x "+p.name+" ("+p.id+")"+(i.color?" — Cor: "+i.color:"")+" — "+money(p.price*i.qty))});
@@ -470,7 +519,7 @@ function orderText(){var d=orderData();
  if(d.ent==="entrega")lines.push("Entrega: "+money(d.t.frete));
  lines.push("Total: "+money(d.t.total),"",
  (d.ent==="entrega"?"Entrega em Pentecoste":"Retirada na loja"),
- d.pay==="Pix"?"Pagamento: Pix (aguardando a chave da loja)":"Pagamento: "+d.pay);
+ payLine(d));
  if(d.name)lines.push("Nome: "+d.name);
  return lines.join("\n");
 }
@@ -546,7 +595,10 @@ function sendWithPhoto(){
   x.font="900 40px Archivo, Arial";x.fillText("Total",44,y);x.textAlign="right";x.fillStyle="#1e9e46";x.fillText(money(d.t.total),W-44,y);x.textAlign="left";y+=56;
   x.fillStyle="#5c6a60";x.font="27px Inter, Arial";
   x.fillText((d.ent==="entrega"?"Entrega em Pentecoste":"Retirada na loja")+(d.name?" · "+d.name:""),44,y);y+=42;
-  x.fillText(d.pay==="Pix"?"Pagamento: Pix (aguardando a chave da loja)":"Pagamento: "+d.pay,44,y);
+  /* payment line shrinks to fit when it carries the troco amounts */
+  var payTxt=payLine(d),pfs=27;x.font=pfs+"px Inter, Arial";
+  while(x.measureText(payTxt).width>W-88&&pfs>19){pfs--;x.font=pfs+"px Inter, Arial"}
+  x.fillText(payTxt,44,y);
   cv.toBlob(function(blob){
    if(!blob){window.open("https://wa.me/"+WA+"?text="+encodeURIComponent(text),"_blank");return}
    var file=new File([blob],"pedido-mendes-cell.png",{type:"image/png"});
