@@ -130,9 +130,9 @@ html{background:#fff}
 .opt input{width:19px;height:19px;accent-color:var(--green-d);flex:none}
 .tot{display:flex;justify-content:space-between;font-family:Archivo,sans-serif;font-weight:800;font-size:18px;margin-top:16px}
 .sub2{display:flex;justify-content:space-between;color:var(--mut);font-size:13.5px;margin-top:10px}
-.troco-msg{font-size:13px;margin-top:8px;line-height:1.45;color:var(--mut)}
-.troco-msg.ok{color:var(--green-d);font-weight:700}
-.troco-msg.warn{color:#b54708;font-weight:600}
+.troco-msg,.pickup-msg{font-size:13px;margin-top:8px;line-height:1.45;color:var(--mut)}
+.troco-msg.ok,.pickup-msg.ok{color:var(--green-d);font-weight:700}
+.troco-msg.warn,.pickup-msg.warn{color:#b54708;font-weight:600}
 /* zoom */
 .zoom{position:fixed;inset:0;background:#000;z-index:40;display:none;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 .zoom.show{display:block}
@@ -267,6 +267,62 @@ function $(id){return document.getElementById(id)}
 function money(v){return v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}
 function byId(id){for(var i=0;i<P.length;i++)if(P[i].id===id)return P[i]}
 function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;")}
+/* store hours: Mon-Sat 8h-19h, Sunday closed. Single source for the
+   open/closed badge and for the pickup-time chips/validation. */
+function dayIntervals(d){var day=d.getDay();return day>=1&&day<=6?[[8,19]]:[]}
+function atHour(d,h,m){var x=new Date(d);x.setHours(h,m||0,0,0);return x}
+function isOpenAt(d){var iv=dayIntervals(d);
+ for(var i=0;i<iv.length;i++)if(d>=atHour(d,iv[i][0])&&d<atHour(d,iv[i][1]))return true;
+ return false}
+function nextOpening(from){for(var off=0;off<8;off++){
+  var d=new Date(from);d.setDate(d.getDate()+off);var iv=dayIntervals(d);
+  for(var i=0;i<iv.length;i++){var o=atHour(d,iv[i][0]);
+   if(o>from)return o}}
+ return null}
+function fmtTime(d){var m=d.getMinutes();
+ return m?d.getHours()+":"+("0"+m).slice(-2):d.getHours()+"h"}
+var WEEKDAYS=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
+function dayLabel(d,now){var a=atHour(now,0),b=atHour(d,0);
+ var diff=Math.round((b-a)/86400000);
+ return diff===0?"hoje":diff===1?"amanhã":WEEKDAYS[d.getDay()]}
+function cap(t){return t.charAt(0).toUpperCase()+t.slice(1)}
+/* "hoje às 15:30" / "amanhã às 9h" / "segunda às 8h" */
+function pickupSuffix(at,now){return dayLabel(at,now)+" às "+fmtTime(at)}
+/* quick chips from the opening hours + current time; only times that
+   fall inside an open interval are offered */
+function pickupChips(now){
+ var chips=[{kind:"none",label:"Sem horário definido"}];
+ if(isOpenAt(now)){
+  chips.push({kind:"asap",label:"O quanto antes"});
+  var plus1=new Date(now.getTime()+3600000);plus1.setSeconds(0,0);
+  if(isOpenAt(plus1))chips.push({kind:"at",label:"Daqui a 1 hora",at:plus1});
+  var tarde=atHour(now,17,30);
+  if(tarde>now&&tarde-plus1>=45*60000)
+   chips.push({kind:"at",label:"Hoje no fim da tarde",at:tarde});
+ }else{
+  var nx=nextOpening(now);
+  if(nx){chips.push({kind:"at",label:cap(dayLabel(nx,now))+" às "+fmtTime(nx),at:nx});
+   var tarde2=atHour(nx,17,30);
+   if(isOpenAt(tarde2))
+    chips.push({kind:"at",label:cap(dayLabel(nx,now))+" no fim da tarde",at:tarde2});}
+ }
+ return chips}
+/* free time input: today at that time; if already past, tomorrow.
+   Must land inside an open interval or it is left out of the order. */
+function validatePickupTime(str,now){
+ var m=/^(\d{1,2}):(\d{2})$/.exec(str||"");if(!m)return null;
+ var at=atHour(now,+m[1],+m[2]);
+ if(at<=now){at=new Date(at);at.setDate(at.getDate()+1)}
+ if(!dayIntervals(at).length)
+  return{ok:false,msg:"A loja não abre no domingo — escolha um horário de segunda a sábado, entre 8h e 19h, ou deixe sem horário."};
+ var iv=dayIntervals(at)[0];
+ if(at<atHour(at,iv[0]))
+  return{ok:false,msg:"A loja abre às "+iv[0]+"h — escolha um horário entre "+iv[0]+"h e "+iv[1]+"h (segunda a sábado), ou deixe sem horário."};
+ if(at>=atHour(at,iv[1]))
+  return{ok:false,msg:"A loja fecha às "+iv[1]+"h — escolha um horário entre "+iv[0]+"h e "+iv[1]+"h (segunda a sábado), ou deixe sem horário."};
+ return{ok:true,at:at}}
+var pickupState={kind:"none",suffix:""};
+
 var scrollLockY=null;
 var showcaseY=0; // saved shopping position in the showcase
 /* Remember how far into the showcase the customer had scrolled, but
@@ -356,10 +412,12 @@ window.addEventListener("popstate",function(e){
 });
 
 /* open badge */
-(function(){var d=new Date(),day=d.getDay(),h=d.getHours()+d.getMinutes()/60;
-var open=day>=1&&day<=6&&h>=8&&h<19;
+(function(){var now=new Date(),open=isOpenAt(now);
 $("openDot").className="dot"+(open?" open":"");
-$("openTxt").textContent=open?"Aberto agora · fecha às 19h":(day===0?"Fechado agora · abre segunda às 8h":(h<8?"Fechado agora · abre hoje às 8h":"Fechado agora · abre amanhã às 8h"));
+if(open){var iv=dayIntervals(now)[0];
+ $("openTxt").textContent="Aberto agora · fecha às "+iv[1]+"h"}
+else{var nx=nextOpening(now);
+ $("openTxt").textContent="Fechado agora · abre "+dayLabel(nx,now)+" às "+fmtTime(nx)}
 })();
 
 function card(p){
@@ -442,6 +500,13 @@ function showCart(){
  '<p class="lbl">Entrega ou retirada?</p><div class="opts">'+
  '<label class="opt"><input type="radio" name="ent" value="entrega" checked><span>Entrega em Pentecoste<small>Taxa de '+money(FRETE)+'</small></span></label>'+
  '<label class="opt"><input type="radio" name="ent" value="retirada"><span>Retirar na loja<small>Av. Dr. José de Borba Vasconcelos, Centro</small></span></label></div>'+
+ /* pickup time: only for pickup, so the store knows when to expect
+    the customer; optional, like the cash-change field */
+ '<div id="pickupBox" style="display:none">'+
+ '<p class="lbl">Que horas você vem buscar? <span style="font-weight:500;color:var(--mut)">(opcional)</span></p>'+
+ '<div class="chips" id="pickupChips" style="margin-top:8px"></div>'+
+ '<input class="field" id="pickupTime" type="time" aria-label="Horário de retirada">'+
+ '<p class="pickup-msg" id="pickupMsg"></p></div>'+
  '<p class="lbl">Pagamento</p><div class="opts">'+
  '<label class="opt"><input type="radio" name="pay" value="Pix" checked><span>Pix — a loja envia a chave no WhatsApp</span></label>'+
  '<label class="opt"><input type="radio" name="pay" value="Dinheiro"><span>Dinheiro</span></label>'+
@@ -463,8 +528,33 @@ function showCart(){
  '<button class="cta alt" id="sendPhoto">📷 Enviar pedido com foto do produto</button>'+
  '<button class="cta ghost" id="sendText">Enviar só o texto</button>';
  $("cOverlay").classList.add("show");syncScrollLock();bindClose();
+ pickupState={kind:"none",suffix:""};
+ var pChips=pickupChips(new Date());
+ $("pickupChips").innerHTML=pChips.map(function(c,ix){
+  return '<button type="button" class="chip'+(c.kind==="none"?" on":"")+'" data-pick="'+ix+'">'+c.label+'</button>'}).join("");
+ function updPickup(){
+  var ent=document.querySelector('input[name=ent]:checked').value;
+  $("pickupBox").style.display=ent==="retirada"?"block":"none";
+  var now=new Date(),msg=$("pickupMsg"),tv=$("pickupTime").value;
+  document.querySelectorAll("#pickupChips .chip").forEach(function(c){
+   c.classList.toggle("on",pChips[+c.getAttribute("data-pick")].kind===pickupState.kind&&
+    (pickupState.kind!=="at"||pChips[+c.getAttribute("data-pick")].at===pickupState.at))});
+  if(pickupState.kind==="time"){
+   var v=validatePickupTime(tv,now);
+   if(!v){pickupState.suffix="";msg.className="pickup-msg";
+    msg.textContent="Se não souber o horário, é só deixar assim."}
+   else if(!v.ok){pickupState.suffix="";msg.className="pickup-msg warn";msg.textContent=v.msg}
+   else{pickupState.suffix=pickupSuffix(v.at,now);msg.className="pickup-msg ok";
+    msg.textContent="Você busca "+pickupState.suffix+"."}}
+  else if(pickupState.kind==="asap"){pickupState.suffix="o quanto antes";
+   msg.className="pickup-msg ok";msg.textContent="Retirada o quanto antes — a loja já fica sabendo."}
+  else if(pickupState.kind==="at"){pickupState.suffix=pickupSuffix(pickupState.at,now);
+   msg.className="pickup-msg ok";msg.textContent="Você busca "+pickupState.suffix+"." }
+  else{pickupState.suffix="";msg.className="pickup-msg";
+   msg.textContent="Se não souber o horário, é só deixar assim."}
+ }
  function refresh(){var ent=document.querySelector('input[name=ent]:checked').value==="entrega";var t=totals(ent);
-  $("cSub").textContent=money(t.sub);$("cTotal").textContent=money(t.total);$("cFreteRow").style.display=ent?"flex":"none";updTroco()}
+  $("cSub").textContent=money(t.sub);$("cTotal").textContent=money(t.total);$("cFreteRow").style.display=ent?"flex":"none";updTroco();updPickup()}
  function updTroco(){
   var pay=document.querySelector('input[name=pay]:checked').value;
   $("trocoBox").style.display=pay==="Dinheiro"?"block":"none";
@@ -486,6 +576,12 @@ function showCart(){
  document.querySelectorAll("#trocoChips .chip").forEach(function(c){c.onclick=function(){
   $("trocoVal").value=c.getAttribute("data-troco");updTroco()}});
  $("trocoVal").addEventListener("input",updTroco);
+ document.querySelectorAll("#pickupChips .chip").forEach(function(c){c.onclick=function(){
+  var ch=pChips[+c.getAttribute("data-pick")];
+  pickupState={kind:ch.kind,at:ch.at||null,suffix:""};
+  $("pickupTime").value="";updPickup()}});
+ $("pickupTime").addEventListener("input",function(){
+  pickupState={kind:this.value?"time":"none",at:null,suffix:""};updPickup()});
  document.querySelectorAll("[data-inc]").forEach(function(b){b.onclick=function(){cart[+b.getAttribute("data-inc")].qty++;updBag();showCart()}});
  document.querySelectorAll("[data-dec]").forEach(function(b){b.onclick=function(){var i=+b.getAttribute("data-dec");cart[i].qty--;if(cart[i].qty<1)cart.splice(i,1);updBag();showCart()}});
  document.querySelectorAll("[data-rm]").forEach(function(b){b.onclick=function(){cart.splice(+b.getAttribute("data-rm"),1);updBag();showCart()}});
@@ -505,20 +601,23 @@ function orderData(){var name=($("cName").value||"").trim();
   /* only a value covering the total goes into the order; a lower
      one was already flagged inline and is left out */
   if(val&&val>=t.total){trocoPara=val;troco=val-t.total}}
- return{name:name,ent:ent,pay:pay,t:t,trocoPara:trocoPara,troco:troco}}
+ var pickup=ent==="retirada"&&pickupState?pickupState.suffix||"":"";
+ return{name:name,ent:ent,pay:pay,t:t,trocoPara:trocoPara,troco:troco,pickup:pickup}}
 function payLine(d){
  if(d.pay==="Pix")return "Pagamento: Pix (aguardando a chave da loja)";
  if(d.pay==="Dinheiro")return d.trocoPara?
   "Pagamento: Dinheiro — troco para "+money(d.trocoPara)+" (troco: "+money(d.troco)+")":
   "Pagamento: Dinheiro (sem troco)";
  return "Pagamento: "+d.pay}
+function entLine(d){return d.ent==="entrega"?"Entrega em Pentecoste":
+ "Retirada na loja"+(d.pickup?" — "+d.pickup:"")}
 function orderText(){var d=orderData();
  var lines=["Olá, Mendes Cell! Quero fazer um pedido pelo catálogo:",""];
  cart.forEach(function(i){var p=byId(i.id);lines.push("• "+i.qty+"x "+p.name+" ("+p.id+")"+(i.color?" — Cor: "+i.color:"")+" — "+money(p.price*i.qty))});
  lines.push("","Subtotal: "+money(d.t.sub));
  if(d.ent==="entrega")lines.push("Entrega: "+money(d.t.frete));
  lines.push("Total: "+money(d.t.total),"",
- (d.ent==="entrega"?"Entrega em Pentecoste":"Retirada na loja"),
+ entLine(d),
  payLine(d));
  if(d.name)lines.push("Nome: "+d.name);
  return lines.join("\n");
@@ -593,8 +692,10 @@ function sendWithPhoto(){
   x.fillText("Subtotal",44,y);x.textAlign="right";x.fillText(money(d.t.sub),W-44,y);x.textAlign="left";y+=44;
   if(d.ent==="entrega"){x.fillText("Entrega",44,y);x.textAlign="right";x.fillText(money(d.t.frete),W-44,y);x.textAlign="left";y+=44}
   x.font="900 40px Archivo, Arial";x.fillText("Total",44,y);x.textAlign="right";x.fillStyle="#1e9e46";x.fillText(money(d.t.total),W-44,y);x.textAlign="left";y+=56;
-  x.fillStyle="#5c6a60";x.font="27px Inter, Arial";
-  x.fillText((d.ent==="entrega"?"Entrega em Pentecoste":"Retirada na loja")+(d.name?" · "+d.name:""),44,y);y+=42;
+  x.fillStyle="#5c6a60";
+  var entTxt=entLine(d)+(d.name?" · "+d.name:""),efs=27;x.font=efs+"px Inter, Arial";
+  while(x.measureText(entTxt).width>W-88&&efs>19){efs--;x.font=efs+"px Inter, Arial"}
+  x.fillText(entTxt,44,y);y+=42;
   /* payment line shrinks to fit when it carries the troco amounts */
   var payTxt=payLine(d),pfs=27;x.font=pfs+"px Inter, Arial";
   while(x.measureText(payTxt).width>W-88&&pfs>19){pfs--;x.font=pfs+"px Inter, Arial"}
