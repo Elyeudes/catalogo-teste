@@ -265,6 +265,14 @@ function money(v){return v.toLocaleString("pt-BR",{style:"currency",currency:"BR
 function byId(id){for(var i=0;i<P.length;i++)if(P[i].id===id)return P[i]}
 function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;")}
 var scrollLockY=null;
+var showcaseY=0; // saved shopping position in the showcase
+/* Remember how far into the showcase the customer had scrolled, but
+   never let scrolling back up erase it: locking the body
+   (position:fixed) fires a scroll-to-0, and reaching the bag icon
+   means scrolling to the header — neither may reset the saved
+   position to 0 (add-to-bag flow included). Opening/closing a screen
+   sets the exact position explicitly. */
+window.addEventListener("scroll",function(){if(scrollLockY!==null)return;var y=window.scrollY||document.documentElement.scrollTop||0;if(y>showcaseY)showcaseY=y},{passive:true});
 function lockScroll(){if(scrollLockY!==null)return;scrollLockY=window.scrollY||document.documentElement.scrollTop||0;var b=document.body.style;b.position="fixed";b.top=(-scrollLockY)+"px";b.left="0";b.right="0";b.width="100%";b.overflow="hidden";document.documentElement.style.overflow="hidden"}
 function unlockScroll(){if(scrollLockY===null)return;var y=scrollLockY;scrollLockY=null;var b=document.body.style;b.position="";b.top="";b.left="";b.right="";b.width="";b.overflow="";document.documentElement.style.overflow="";window.scrollTo(0,y)}
 function syncScrollLock(){if($("pOverlay").classList.contains("show")||$("cOverlay").classList.contains("show")||$("zoom").classList.contains("show"))lockScroll();else unlockScroll()}
@@ -274,47 +282,72 @@ function syncScrollLock(){if($("pOverlay").classList.contains("show")||$("cOverl
    step, so pressing the phone's back button closes that screen and returns
    to the showcase instead of leaving the site. Back only exits the site
    when nothing is open (the normal behavior at the showcase). */
-var navStack=[]; // {view:'product'|'bag'|'zoom', id, src, hist}
+var navStack=[]; // {view:'product'|'bag'|'zoom', id, src, hist, y}
 var pendingBack=false,pendingTimer=null;
+/* We restore the showcase scroll ourselves; the browser's automatic
+   restoration would otherwise send the showcase back to the top when
+   the bag is closed with the phone's back button. */
+try{history.scrollRestoration="manual"}catch(e){}
 try{history.replaceState({mcView:null,depth:0},"")}catch(e){}
 function pushView(view,data){
- var entry={view:view,id:data&&data.id,src:data&&data.src,hist:false};
+ /* y = showcase position to return to, captured by the opener before
+    the screen opens; fall back to the locked/saved position. */
+ var y=(data&&typeof data.y==="number")?data.y:((scrollLockY!==null&&scrollLockY>0)?scrollLockY:showcaseY);
+ var entry={view:view,id:data&&data.id,src:data&&data.src,hist:false,y:y};
  navStack.push(entry);
- try{history.pushState({mcView:view,depth:navStack.length,id:entry.id,src:entry.src},"");entry.hist=true}catch(e){}
+ try{history.pushState({mcView:view,depth:navStack.length,id:entry.id,src:entry.src,y:y},"");entry.hist=true}catch(e){}
 }
-function hideView(view){
+function anyOpen(){return $("pOverlay").classList.contains("show")||$("cOverlay").classList.contains("show")||$("zoom").classList.contains("show")}
+function hideView(entry){
+ var view=typeof entry==="string"?entry:entry.view;
  if(view==="product")$("pOverlay").classList.remove("show");
  else if(view==="bag")$("cOverlay").classList.remove("show");
  else if(view==="zoom")$("zoom").classList.remove("show");
- syncScrollLock(); // unlocks + restores the exact showcase scroll position
+ syncScrollLock(); // unlocks the body
+ /* Back at the showcase: return to the exact position saved when this
+    screen was opened (product, zoom and bag alike). Re-assert on the
+    next frame in case the browser applies its own scroll after the
+    popstate handler runs. */
+ if(!anyOpen()&&entry&&typeof entry.y==="number"){
+  showcaseY=entry.y;window.scrollTo(0,entry.y);
+  var y=entry.y;
+  requestAnimationFrame(function(){if(!anyOpen()&&!navStack.length)window.scrollTo(0,y)});
+ }
 }
 function showView(entry){
  if(entry.view==="product")showProduct(entry.id);
  else if(entry.view==="bag")showCart();
  else if(entry.view==="zoom")showZoom(entry.src);
 }
-function openProduct(id){showProduct(id);pushView("product",{id:id})}
-function openCart(){showCart();pushView("bag",{})}
-function openZoom(src){showZoom(src);pushView("zoom",{src:src})}
+function openProduct(id){var y=window.scrollY||document.documentElement.scrollTop||0;showProduct(id);pushView("product",{id:id,y:y})}
+function openCart(){
+ /* The bag icon lives in the header, so opening the bag usually means
+    the showcase is scrolled to the top; in that case return to the
+    saved shopping position instead of the top. */
+ var y=window.scrollY||document.documentElement.scrollTop||0;
+ if(!(y>0))y=showcaseY;
+ showCart();pushView("bag",{y:y});
+}
+function openZoom(src){showZoom(src);pushView("zoom",{src:src,y:showcaseY})}
 /* On-screen back arrow / X / tap outside: go through history so the stack
    stays in sync; the popstate handler below does the actual closing. */
 function closeTopViaHistory(){
  if(pendingBack||!navStack.length)return;
  var top=navStack[navStack.length-1];
- if(!top.hist){navStack.pop();hideView(top.view);return}
+ if(!top.hist){navStack.pop();hideView(top);return}
  pendingBack=true;
  history.back();
  pendingTimer=setTimeout(function(){ // safety net if popstate never fires
   if(!pendingBack)return;pendingBack=false;
-  var v=navStack.pop();if(v)hideView(v.view);
+  var v=navStack.pop();if(v)hideView(v);
  },600);
 }
 window.addEventListener("popstate",function(e){
  pendingBack=false;if(pendingTimer){clearTimeout(pendingTimer);pendingTimer=null}
  var target=(e.state&&typeof e.state.depth==="number")?e.state.depth:0;
- while(navStack.length>target)hideView(navStack.pop().view); // back: close one level
+ while(navStack.length>target)hideView(navStack.pop()); // back: close one level
  if(navStack.length<target&&e.state&&e.state.mcView){ // forward: reopen that screen
-  var entry={view:e.state.mcView,id:e.state.id,src:e.state.src,hist:true};
+  var entry={view:e.state.mcView,id:e.state.id,src:e.state.src,hist:true,y:typeof e.state.y==="number"?e.state.y:showcaseY};
   navStack.push(entry);showView(entry);
  }
 });
